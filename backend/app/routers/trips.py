@@ -31,9 +31,12 @@ def create_trip_plan(
     创建旅行规划
     用户输入目的地、游玩天数、预算、喜好和出行方式，自动生成每日旅行方案
     
-    支持两种模式：
-    1. AI 模式（配置 API Key 后）：使用大模型动态生成行程
-    2. Mock 模式（默认）：使用本地数据模板生成行程
+    默认使用大模型（AI 模式）生成行程，当大模型调用失败且启用回退时，使用本地模板。
+    
+    运行模式说明：
+    1. AI 模式（默认）：使用大模型动态生成个性化行程（需配置 API Key）
+    2. Mock 模式：显式指定 LLM_PROVIDER=mock 时使用本地数据模板
+    3. 自动回退：大模型调用失败时，若 ENABLE_FALLBACK=true 则自动使用本地模板
     """
     logger.info(f"接收到行程规划请求: 目的地={request.destination}, 天数={request.days}")
     

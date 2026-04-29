@@ -2,17 +2,33 @@
 
 ## 概述
 
-本项目支持多种主流大模型平台，你可以根据自己的需求选择合适的平台。
+本项目默认使用大模型 API 生成旅行规划，支持多种主流大模型平台。
+
+## 运行模式
+
+### 1. AI 模式（默认）
+- 使用真实大模型生成个性化行程
+- 支持全球任意城市
+- 需要配置 API Key
+
+### 2. Mock 模式（仅测试）
+- 使用本地数据模板
+- 需显式配置 `LLM_PROVIDER=mock`
+- 仅用于开发测试
+
+### 3. 自动回退
+- 大模型调用失败时自动使用本地模板
+- 默认启用，可通过 `ENABLE_FALLBACK=false` 禁用
 
 ## 支持的平台
 
 | 平台 | 提供商 | 配置标识 | 官网 |
 |------|--------|----------|------|
-| OpenAI GPT | OpenAI | `openai` | https://openai.com/ |
-| OpenAI 兼容 | 各类中转服务 | `openai-compatible` | - |
-| 通义千问 | 阿里云 | `qwen` | https://dashscope.aliyun.com/ |
+| **通义千问** | 阿里云 | `qwen` | https://dashscope.aliyun.com/ |
 | 文心一言 | 百度智能云 | `wenxin` | https://console.bce.baidu.com/qianfan/ |
 | 豆包 | 字节火山引擎 | `doubao` | https://www.volcengine.com/product/doubao |
+| OpenAI GPT | OpenAI | `openai` | https://openai.com/ |
+| OpenAI 兼容 | 各类中转服务 | `openai-compatible` | - |
 | Mock 模式 | 本地数据 | `mock` | - |
 
 ---
@@ -21,9 +37,35 @@
 
 所有配置都在 `backend/.env` 文件中进行。
 
-### 1. Mock 模式（默认，无需 API Key）
+### 1. 阿里灵积 - 通义千问配置（默认推荐）
 
-这是默认模式，使用本地数据模板生成行程，无需任何 API Key。
+**这是默认配置，新用户有免费额度，推荐优先使用。**
+
+#### 步骤：
+1. 访问 https://dashscope.aliyun.com/
+2. 注册/登录阿里云账号
+3. 开通灵积模型服务
+4. 在控制台创建 API Key
+5. 配置到 `.env` 文件
+
+#### 配置示例：
+```env
+LLM_PROVIDER=qwen
+QWEN_API_KEY=sk-你的API密钥
+QWEN_MODEL=qwen-max
+```
+
+**特点：**
+- 国内访问快，无需科学上网
+- 新用户有免费额度
+- 支持多种模型（qwen-max、qwen-plus、qwen-turbo）
+- 中文能力强，适合旅行规划场景
+
+---
+
+### 2. Mock 模式（仅测试）
+
+使用本地数据模板生成行程，无需任何 API Key，**仅用于开发测试**。
 
 ```env
 LLM_PROVIDER=mock
@@ -37,7 +79,7 @@ LLM_PROVIDER=mock
 
 ---
 
-### 2. OpenAI 配置
+### 3. OpenAI 配置
 
 #### 步骤：
 1. 访问 https://platform.openai.com/

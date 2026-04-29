@@ -14,7 +14,7 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
 
-    LLM_PROVIDER: Literal["openai", "openai-compatible", "qwen", "wenxin", "doubao", "mock"] = "mock"
+    LLM_PROVIDER: Literal["openai", "openai-compatible", "qwen", "wenxin", "doubao", "mock"] = "qwen"
 
     OPENAI_API_KEY: str = ""
     OPENAI_API_BASE: str = "https://api.openai.com/v1"
@@ -32,6 +32,8 @@ class Settings(BaseSettings):
 
     LLM_TEMPERATURE: float = 0.7
     LLM_MAX_TOKENS: int = 4000
+
+    ENABLE_FALLBACK: bool = True
 
     class Config:
         case_sensitive = True

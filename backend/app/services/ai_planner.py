@@ -153,7 +153,7 @@ def generate_travel_plan_with_llm(request: TripPlanRequest) -> tuple[List[DailyI
     llm_client = get_llm_client()
 
     if isinstance(llm_client, MockLLMClient):
-        logger.info("使用 Mock 模式，将回退到本地数据生成")
+        logger.info("使用 Mock 模式，将使用本地数据模板生成")
         return generate_travel_plan_fallback(request)
 
     user_prompt = build_user_prompt(request)
@@ -172,8 +172,13 @@ def generate_travel_plan_with_llm(request: TripPlanRequest) -> tuple[List[DailyI
         return daily_itineraries, total_cost
 
     except Exception as e:
-        logger.error(f"大模型调用失败: {e}，回退到本地数据生成")
-        return generate_travel_plan_fallback(request)
+        logger.error(f"大模型调用失败: {e}")
+        if settings.ENABLE_FALLBACK:
+            logger.info("已启用自动回退，使用本地数据模板生成")
+            return generate_travel_plan_fallback(request)
+        else:
+            logger.error("未启用自动回退，抛出异常")
+            raise
 
 
 def calculate_total_cost_from_itineraries(
