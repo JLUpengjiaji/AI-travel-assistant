@@ -1,13 +1,213 @@
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from app.schemas.trip import (
     TripPlanRequest,
     DailyItineraryCreate,
     ActivityCreate,
 )
+from app.services.llm_service import get_llm_client, MockLLMClient
+from app.config import settings
+import logging
+
+logger = logging.getLogger(__name__)
 
 
-# 模拟景点数据库
-DESTINATION_DATA = {
+SYSTEM_PROMPT = """你是一位专业的旅行规划专家，拥有丰富的全球旅游知识和规划经验。
+
+你的任务是根据用户的需求，生成一份详细、实用、个性化的旅行规划方案。
+
+规划要求：
+1. 行程安排要合理，考虑交通时间、景点开放时间、体力消耗等因素
+2. 每天的活动要均衡，不要过于紧凑也不要过于松散
+3. 要包含早餐、午餐、晚餐的用餐推荐
+4. 要包含景点、交通、用餐、休息等完整的活动类型
+5. 费用估算要合理，参考当地实际消费水平
+6. 时间安排要具体，使用 24 小时制格式（如 09:00）
+
+活动类型说明：
+- attraction: 景点游览
+- transportation: 交通出行
+- dining: 用餐
+- rest: 休息/回酒店
+
+请严格按照指定的 JSON 格式返回结果，不要添加任何额外的解释。
+"""
+
+
+def build_user_prompt(request: TripPlanRequest) -> str:
+    """构建用户提示词"""
+    prompt = f"""请为我规划一次旅行，具体需求如下：
+
+【基本信息】
+- 目的地：{request.destination}
+- 游玩天数：{request.days} 天
+- 预算：约 {request.budget} 元人民币
+- 出行方式：{request.transportation}
+"""
+
+    if request.preferences:
+        prompt += f"""\n- 出行喜好：{request.preferences}
+"""
+
+    prompt += f"""
+【规划要求】
+1. 请为我规划 {request.days} 天的行程，每天包含：
+   - 早餐（建议时间：08:00 左右）
+   - 上午景点（建议时间：09:00-12:00）
+   - 午餐（建议时间：12:00 左右）
+   - 下午景点（建议时间：14:00-17:00）
+   - 晚餐（建议时间：18:00 左右）
+   - 回酒店休息（建议时间：20:00 左右）
+
+2. 每个活动需要包含：
+   - type: 活动类型（attraction/transportation/dining/rest）
+   - title: 活动标题
+   - description: 活动详细描述
+   - location: 具体地点或区域
+   - start_time: 开始时间（格式：HH:MM）
+   - end_time: 结束时间（格式：HH:MM）
+   - duration: 持续时间（如：2小时、30分钟）
+   - cost: 费用（元人民币，估算值）
+   - notes: 注意事项或建议
+   - transportation: 交通方式（如有）
+   - transport_cost: 交通费用（如有）
+   - order: 活动顺序（从 0 开始递增）
+
+3. 费用估算要考虑：
+   - 景点门票费用
+   - 餐饮费用
+   - 交通费用
+   - 住宿费用（包含在总费用中）
+
+【输出格式】
+请返回一个 JSON 对象，格式如下：
+{{
+  "total_cost": 总费用（数字）,
+  "daily_itineraries": [
+    {{
+      "day_number": 第几天（数字，从 1 开始）,
+      "date": "日期描述（如：第1天）",
+      "activities": [
+        {{
+          "type": "活动类型",
+          "title": "活动标题",
+          "description": "活动描述",
+          "location": "地点",
+          "start_time": "开始时间",
+          "end_time": "结束时间",
+          "duration": "持续时间",
+          "cost": 费用,
+          "notes": "注意事项",
+          "transportation": "交通方式",
+          "transport_cost": 交通费用,
+          "order": 顺序号
+        }}
+      ]
+    }}
+  ]
+}}
+
+请直接输出 JSON 结果，不要包含任何其他内容。
+"""
+    return prompt
+
+
+def parse_llm_response(llm_response: Dict[str, Any]) -> List[DailyItineraryCreate]:
+    """解析大模型返回的 JSON 响应"""
+    daily_itineraries: List[DailyItineraryCreate] = []
+
+    if "daily_itineraries" not in llm_response:
+        raise ValueError("响应中缺少 daily_itineraries 字段")
+
+    for itinerary_data in llm_response["daily_itineraries"]:
+        activities: List[ActivityCreate] = []
+
+        for activity_data in itinerary_data.get("activities", []):
+            activity = ActivityCreate(
+                type=activity_data.get("type", "attraction"),
+                title=activity_data.get("title", "未知活动"),
+                description=activity_data.get("description", ""),
+                location=activity_data.get("location"),
+                start_time=activity_data.get("start_time"),
+                end_time=activity_data.get("end_time"),
+                duration=activity_data.get("duration"),
+                cost=float(activity_data.get("cost", 0)),
+                notes=activity_data.get("notes"),
+                transportation=activity_data.get("transportation"),
+                transport_cost=float(activity_data.get("transport_cost", 0)),
+                order=int(activity_data.get("order", 0))
+            )
+            activities.append(activity)
+
+        itinerary = DailyItineraryCreate(
+            day_number=int(itinerary_data.get("day_number", 1)),
+            date=itinerary_data.get("date", f"第{itinerary_data.get('day_number', 1)}天"),
+            activities=activities
+        )
+        daily_itineraries.append(itinerary)
+
+    return daily_itineraries
+
+
+def generate_travel_plan_with_llm(request: TripPlanRequest) -> tuple[List[DailyItineraryCreate], float]:
+    """使用大模型生成旅行规划"""
+    llm_client = get_llm_client()
+
+    if isinstance(llm_client, MockLLMClient):
+        logger.info("使用 Mock 模式，将回退到本地数据生成")
+        return generate_travel_plan_fallback(request)
+
+    user_prompt = build_user_prompt(request)
+
+    try:
+        logger.info(f"调用大模型生成旅行规划: 目的地={request.destination}, 天数={request.days}")
+        llm_response = llm_client.generate_json(user_prompt, SYSTEM_PROMPT)
+
+        daily_itineraries = parse_llm_response(llm_response)
+        total_cost = float(llm_response.get("total_cost", 0))
+
+        if total_cost == 0:
+            total_cost = calculate_total_cost_from_itineraries(daily_itineraries, request.transportation, request.days)
+
+        logger.info(f"大模型规划生成成功，共 {len(daily_itineraries)} 天行程")
+        return daily_itineraries, total_cost
+
+    except Exception as e:
+        logger.error(f"大模型调用失败: {e}，回退到本地数据生成")
+        return generate_travel_plan_fallback(request)
+
+
+def calculate_total_cost_from_itineraries(
+    itineraries: List[DailyItineraryCreate],
+    transportation: str,
+    days: int
+) -> float:
+    """从行程中计算总费用"""
+    total = 0.0
+
+    transport_base_costs = {
+        "飞机": 1000,
+        "高铁": 400,
+        "自驾": 200,
+        "公交": 50
+    }
+    arrival_cost = transport_base_costs.get(transportation, 300) * 2
+    total += arrival_cost
+
+    for itinerary in itineraries:
+        for activity in itinerary.activities:
+            total += activity.cost
+            total += activity.transport_cost
+
+    accommodation_cost = 300 * days
+    total += accommodation_cost
+
+    daily_transport = 30 * days
+    total += daily_transport
+
+    return total
+
+
+MOCK_DESTINATION_DATA = {
     "北京": {
         "attractions": [
             {"name": "故宫博物院", "description": "中国明清两代的皇家宫殿，世界文化遗产", "cost": 60, "duration": "3小时", "area": "东城区"},
@@ -25,12 +225,6 @@ DESTINATION_DATA = {
             {"name": "豆汁儿焦圈", "description": "传统早餐", "cost": 15},
             {"name": "涮羊肉", "description": "冬季暖食", "cost": 150},
         ],
-        "transport_costs": {
-            "飞机": {"arrival": 800, "daily": 50},
-            "高铁": {"arrival": 300, "daily": 30},
-            "自驾": {"arrival": 200, "daily": 100},
-            "公交": {"arrival": 0, "daily": 10},
-        }
     },
     "上海": {
         "attractions": [
@@ -48,12 +242,6 @@ DESTINATION_DATA = {
             {"name": "本帮菜", "description": "上海本地菜系", "cost": 150},
             {"name": "蟹壳黄", "description": "上海特色烧饼", "cost": 10},
         ],
-        "transport_costs": {
-            "飞机": {"arrival": 600, "daily": 60},
-            "高铁": {"arrival": 250, "daily": 40},
-            "自驾": {"arrival": 150, "daily": 120},
-            "公交": {"arrival": 0, "daily": 15},
-        }
     },
     "成都": {
         "attractions": [
@@ -71,12 +259,6 @@ DESTINATION_DATA = {
             {"name": "担担面", "description": "四川特色面食", "cost": 15},
             {"name": "麻婆豆腐", "description": "四川名菜", "cost": 40},
         ],
-        "transport_costs": {
-            "飞机": {"arrival": 500, "daily": 40},
-            "高铁": {"arrival": 200, "daily": 20},
-            "自驾": {"arrival": 100, "daily": 80},
-            "公交": {"arrival": 0, "daily": 8},
-        }
     },
     "西安": {
         "attractions": [
@@ -94,12 +276,6 @@ DESTINATION_DATA = {
             {"name": "凉皮", "description": "陕西特色面食", "cost": 10},
             {"name": "biangbiang面", "description": "陕西特色宽面", "cost": 30},
         ],
-        "transport_costs": {
-            "飞机": {"arrival": 400, "daily": 30},
-            "高铁": {"arrival": 180, "daily": 20},
-            "自驾": {"arrival": 80, "daily": 60},
-            "公交": {"arrival": 0, "daily": 6},
-        }
     },
     "杭州": {
         "attractions": [
@@ -116,83 +292,10 @@ DESTINATION_DATA = {
             {"name": "龙井虾仁", "description": "杭州特色菜", "cost": 80},
             {"name": "杭州小笼", "description": "杭州特色点心", "cost": 30},
         ],
-        "transport_costs": {
-            "飞机": {"arrival": 550, "daily": 45},
-            "高铁": {"arrival": 220, "daily": 25},
-            "自驾": {"arrival": 120, "daily": 90},
-            "公交": {"arrival": 0, "daily": 10},
-        }
-    },
-    "厦门": {
-        "attractions": [
-            {"name": "鼓浪屿", "description": "世界文化遗产，音乐之岛", "cost": 35, "duration": "6小时", "area": "思明区"},
-            {"name": "厦门大学", "description": "中国最美大学之一", "cost": 0, "duration": "2小时", "area": "思明区"},
-            {"name": "中山路步行街", "description": "厦门最繁华的商业街", "cost": 0, "duration": "2小时", "area": "思明区"},
-            {"name": "曾厝垵", "description": "文艺渔村", "cost": 0, "duration": "2小时", "area": "思明区"},
-            {"name": "南普陀寺", "description": "闽南佛教圣地", "cost": 0, "duration": "2小时", "area": "思明区"},
-            {"name": "环岛路", "description": "厦门最美海滨公路", "cost": 0, "duration": "3小时", "area": "思明区"},
-        ],
-        "dining": [
-            {"name": "沙茶面", "description": "厦门特色面食", "cost": 25},
-            {"name": "土笋冻", "description": "厦门特色小吃", "cost": 20},
-            {"name": "海蛎煎", "description": "厦门特色小吃", "cost": 30},
-            {"name": "姜母鸭", "description": "厦门名菜", "cost": 100},
-        ],
-        "transport_costs": {
-            "飞机": {"arrival": 700, "daily": 50},
-            "高铁": {"arrival": 280, "daily": 30},
-            "自驾": {"arrival": 150, "daily": 100},
-            "公交": {"arrival": 0, "daily": 12},
-        }
-    },
-    "三亚": {
-        "attractions": [
-            {"name": "亚龙湾", "description": "天下第一湾", "cost": 0, "duration": "4小时", "area": "吉阳区"},
-            {"name": "蜈支洲岛", "description": "三亚最美海岛", "cost": 144, "duration": "8小时", "area": "海棠区"},
-            {"name": "天涯海角", "description": "三亚标志性景点", "cost": 68, "duration": "2小时", "area": "天涯区"},
-            {"name": "南山文化旅游区", "description": "108米南海观音", "cost": 122, "duration": "4小时", "area": "崖州区"},
-            {"name": "三亚湾", "description": "椰梦长廊", "cost": 0, "duration": "2小时", "area": "天涯区"},
-            {"name": "大东海", "description": "三亚市区最近的海湾", "cost": 0, "duration": "3小时", "area": "吉阳区"},
-        ],
-        "dining": [
-            {"name": "海鲜大餐", "description": "三亚特色美食", "cost": 300},
-            {"name": "椰子鸡", "description": "海南特色火锅", "cost": 150},
-            {"name": "抱罗粉", "description": "海南特色小吃", "cost": 15},
-            {"name": "清补凉", "description": "海南特色甜品", "cost": 15},
-        ],
-        "transport_costs": {
-            "飞机": {"arrival": 800, "daily": 60},
-            "高铁": {"arrival": 300, "daily": 35},
-            "自驾": {"arrival": 200, "daily": 120},
-            "公交": {"arrival": 0, "daily": 15},
-        }
-    },
-    "丽江": {
-        "attractions": [
-            {"name": "丽江古城", "description": "世界文化遗产，纳西族聚居地", "cost": 50, "duration": "4小时", "area": "古城区"},
-            {"name": "玉龙雪山", "description": "北半球最南的大雪山", "cost": 140, "duration": "8小时", "area": "玉龙县"},
-            {"name": "束河古镇", "description": "茶马古道重镇", "cost": 40, "duration": "2小时", "area": "古城区"},
-            {"name": "泸沽湖", "description": "高原明珠，摩梭人聚居地", "cost": 70, "duration": "10小时", "area": "宁蒗县"},
-            {"name": "虎跳峡", "description": "世界最深的峡谷之一", "cost": 65, "duration": "4小时", "area": "香格里拉市"},
-            {"name": "蓝月谷", "description": "玉龙雪山下的蓝色湖泊", "cost": 0, "duration": "2小时", "area": "玉龙县"},
-        ],
-        "dining": [
-            {"name": "腊排骨火锅", "description": "丽江特色美食", "cost": 120},
-            {"name": "纳西烤肉", "description": "纳西族传统美食", "cost": 60},
-            {"name": "鸡豆凉粉", "description": "丽江特色小吃", "cost": 15},
-            {"name": "丽江粑粑", "description": "纳西族特色点心", "cost": 10},
-        ],
-        "transport_costs": {
-            "飞机": {"arrival": 1000, "daily": 50},
-            "高铁": {"arrival": 400, "daily": 30},
-            "自驾": {"arrival": 250, "daily": 100},
-            "公交": {"arrival": 0, "daily": 10},
-        }
     },
 }
 
-# 默认数据模板
-DEFAULT_DATA = {
+DEFAULT_MOCK_DATA = {
     "attractions": [
         {"name": "城市中心广场", "description": "城市地标建筑", "cost": 0, "duration": "1小时", "area": "市中心"},
         {"name": "博物馆", "description": "了解城市历史文化", "cost": 30, "duration": "2小时", "area": "市中心"},
@@ -204,39 +307,27 @@ DEFAULT_DATA = {
         {"name": "快餐", "description": "便捷快速用餐", "cost": 30},
         {"name": "小吃", "description": "当地特色小吃", "cost": 20},
     ],
-    "transport_costs": {
-        "飞机": {"arrival": 500, "daily": 40},
-        "高铁": {"arrival": 200, "daily": 25},
-        "自驾": {"arrival": 100, "daily": 80},
-        "公交": {"arrival": 0, "daily": 10},
-    }
 }
 
 
-def get_destination_data(destination: str) -> Dict[str, Any]:
-    """根据目的地获取对应的数据，如果没有则返回默认数据"""
-    for key in DESTINATION_DATA.keys():
+def get_mock_destination_data(destination: str) -> Dict[str, Any]:
+    """根据目的地获取对应的模拟数据"""
+    for key in MOCK_DESTINATION_DATA.keys():
         if key in destination or destination in key:
-            return DESTINATION_DATA[key]
-    return DEFAULT_DATA
+            return MOCK_DESTINATION_DATA[key]
+    return DEFAULT_MOCK_DATA
 
 
-def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]:
-    """
-    基于用户输入生成智能旅行规划
-    """
+def generate_travel_plan_fallback(request: TripPlanRequest) -> tuple[List[DailyItineraryCreate], float]:
+    """回退方案：使用本地数据生成行程（当大模型不可用时）"""
     destination = request.destination
     days = request.days
-    budget = request.budget
     preferences = request.preferences or ""
     transportation = request.transportation
 
-    data = get_destination_data(destination)
+    data = get_mock_destination_data(destination)
     attractions = data["attractions"].copy()
     dining_options = data["dining"].copy()
-    transport_costs = data["transport_costs"].get(transportation, DEFAULT_DATA["transport_costs"][transportation])
-
-    daily_budget = budget / days if days > 0 else budget
 
     if "自然风光" in preferences:
         attractions.sort(key=lambda x: -x.get("cost", 0))
@@ -248,11 +339,12 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
         attractions = [a for a in attractions if a.get("cost", 0) == 0] + [a for a in attractions if a.get("cost", 0) > 0]
 
     daily_itineraries: List[DailyItineraryCreate] = []
-    
+    transport_daily_cost = {"飞机": 50, "高铁": 30, "自驾": 100, "公交": 10}.get(transportation, 30)
+
     for day in range(1, days + 1):
         activities: List[ActivityCreate] = []
         activity_order = 0
-        
+
         activities.append(ActivityCreate(
             type="dining",
             title="早餐",
@@ -265,7 +357,7 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
             order=activity_order
         ))
         activity_order += 1
-        
+
         if attractions:
             attraction = attractions.pop(0)
             activities.append(ActivityCreate(
@@ -281,7 +373,7 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
                 order=activity_order
             ))
             activity_order += 1
-        
+
         if day % 2 == 0 and attractions:
             attraction = attractions.pop(0)
             activities.append(ActivityCreate(
@@ -291,13 +383,13 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
                 start_time="11:30",
                 end_time="12:00",
                 duration="30分钟",
-                cost=transport_costs["daily"],
+                cost=transport_daily_cost,
                 transportation=transportation,
-                transport_cost=transport_costs["daily"],
+                transport_cost=transport_daily_cost,
                 order=activity_order
             ))
             activity_order += 1
-            
+
             activities.append(ActivityCreate(
                 type="attraction",
                 title=attraction["name"],
@@ -311,7 +403,7 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
                 order=activity_order
             ))
             activity_order += 1
-        
+
         lunch_option = dining_options[day % len(dining_options)]
         activities.append(ActivityCreate(
             type="dining",
@@ -325,7 +417,7 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
             order=activity_order
         ))
         activity_order += 1
-        
+
         if attractions:
             attraction = attractions.pop(0)
             activities.append(ActivityCreate(
@@ -335,13 +427,13 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
                 start_time="13:30" if day % 2 != 0 else "15:30",
                 end_time="14:00" if day % 2 != 0 else "16:00",
                 duration="30分钟",
-                cost=transport_costs["daily"],
+                cost=transport_daily_cost,
                 transportation=transportation,
-                transport_cost=transport_costs["daily"],
+                transport_cost=transport_daily_cost,
                 order=activity_order
             ))
             activity_order += 1
-            
+
             activities.append(ActivityCreate(
                 type="attraction",
                 title=attraction["name"],
@@ -355,7 +447,7 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
                 order=activity_order
             ))
             activity_order += 1
-        
+
         dinner_option = dining_options[(day + 1) % len(dining_options)]
         activities.append(ActivityCreate(
             type="dining",
@@ -369,7 +461,7 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
             order=activity_order
         ))
         activity_order += 1
-        
+
         activities.append(ActivityCreate(
             type="rest",
             title="返回酒店休息",
@@ -377,42 +469,33 @@ def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]
             start_time="19:00" if day % 2 != 0 else "21:00",
             end_time="20:00" if day % 2 != 0 else "22:00",
             duration="1小时",
-            cost=transport_costs["daily"],
+            cost=transport_daily_cost,
             transportation=transportation,
-            transport_cost=transport_costs["daily"],
+            transport_cost=transport_daily_cost,
             notes="建议早点休息，为第二天养精蓄锐",
             order=activity_order
         ))
         activity_order += 1
-        
+
         daily_itineraries.append(DailyItineraryCreate(
             day_number=day,
             date=f"第{day}天",
             activities=activities
         ))
-        
+
         if not attractions:
             attractions = data["attractions"].copy()
 
-    return daily_itineraries
+    total_cost = calculate_total_cost_from_itineraries(daily_itineraries, transportation, days)
+
+    return daily_itineraries, total_cost
+
+
+def generate_travel_plan(request: TripPlanRequest) -> List[DailyItineraryCreate]:
+    """生成旅行规划（对外接口）"""
+    return generate_travel_plan_fallback(request)[0]
 
 
 def calculate_total_cost(itineraries: List[DailyItineraryCreate], transportation: str, days: int) -> float:
-    """计算旅行总费用"""
-    total = 0.0
-    data = get_destination_data("北京")
-    transport_costs = data["transport_costs"].get(transportation, DEFAULT_DATA["transport_costs"][transportation])
-    
-    total += transport_costs["arrival"] * 2
-    
-    for itinerary in itineraries:
-        for activity in itinerary.activities:
-            total += activity.cost
-            total += activity.transport_cost
-    
-    total += transport_costs["daily"] * days
-    
-    accommodation_cost = 300 * days
-    total += accommodation_cost
-    
-    return total
+    """计算总费用（兼容旧接口）"""
+    return calculate_total_cost_from_itineraries(itineraries, transportation, days)

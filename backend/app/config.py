@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings
+from typing import Literal
 
 
 class Settings(BaseSettings):
@@ -12,6 +13,25 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+    LLM_PROVIDER: Literal["openai", "openai-compatible", "qwen", "wenxin", "doubao", "mock"] = "mock"
+
+    OPENAI_API_KEY: str = ""
+    OPENAI_API_BASE: str = "https://api.openai.com/v1"
+    OPENAI_MODEL: str = "gpt-4o-mini"
+
+    QWEN_API_KEY: str = ""
+    QWEN_MODEL: str = "qwen-max"
+
+    WENXIN_API_KEY: str = ""
+    WENXIN_SECRET_KEY: str = ""
+    WENXIN_MODEL: str = "ernie-3.5"
+
+    DOUBAO_API_KEY: str = ""
+    DOUBAO_MODEL: str = "doubao-pro-32k"
+
+    LLM_TEMPERATURE: float = 0.7
+    LLM_MAX_TOKENS: int = 4000
 
     class Config:
         case_sensitive = True

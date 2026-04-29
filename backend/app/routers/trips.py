@@ -2,6 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
+import logging
 
 from app.database import get_db
 from app.models.trip import Trip, DailyItinerary, Activity
@@ -13,7 +14,10 @@ from app.schemas.trip import (
     PaginatedResponse,
     APIResponse,
 )
-from app.services.ai_planner import generate_travel_plan, calculate_total_cost
+from app.services.ai_planner import generate_travel_plan_with_llm, generate_travel_plan_fallback
+from app.services.llm_service import get_llm_client, MockLLMClient
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/trips", tags=["trips"])
 
@@ -26,10 +30,21 @@ def create_trip_plan(
     """
     创建旅行规划
     用户输入目的地、游玩天数、预算、喜好和出行方式，自动生成每日旅行方案
-    """
-    itineraries = generate_travel_plan(request)
     
-    total_cost = calculate_total_cost(itineraries, request.transportation, request.days)
+    支持两种模式：
+    1. AI 模式（配置 API Key 后）：使用大模型动态生成行程
+    2. Mock 模式（默认）：使用本地数据模板生成行程
+    """
+    logger.info(f"接收到行程规划请求: 目的地={request.destination}, 天数={request.days}")
+    
+    llm_client = get_llm_client()
+    
+    if isinstance(llm_client, MockLLMClient):
+        logger.info("使用 Mock 模式，将使用本地数据模板生成行程")
+        itineraries, total_cost = generate_travel_plan_fallback(request)
+    else:
+        logger.info("使用 AI 模式，将调用大模型生成行程")
+        itineraries, total_cost = generate_travel_plan_with_llm(request)
     
     trip = Trip(
         destination=request.destination,
